@@ -1,0 +1,60 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+concurrency:
+  group: release-${{ github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Validasi tag terhadap @version
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#v}"
+          VER=$(sed -n 's|^// @version[[:space:]]*\([0-9][0-9.]*\).*|\1|p' sisku-exam-ghost.user.js | head -n1)
+          echo "tag=$TAG header=$VER"
+          if [ -z "$VER" ]; then
+            echo "::error::@version tidak ditemukan di header userscript"
+            exit 1
+          fi
+          if [ "$TAG" != "$VER" ]; then
+            echo "::error::tag v$TAG tidak sama dengan @version $VER — naikkan @version atau pakai tag yang benar"
+            exit 1
+          fi
+
+      - name: Ambil catatan rilis dari CHANGELOG
+        run: |
+          set -euo pipefail
+          TAG="${GITHUB_REF_NAME#v}"
+          awk -v v="$TAG" '
+            $0 ~ "^## \\[" v "\\]" { f=1; next }
+            f && /^## \[/ { exit }
+            f { print }
+          ' CHANGELOG.md | sed -e '/./,$!d' > notes.md
+          if [ ! -s notes.md ]; then
+            echo "::warning::CHANGELOG.md tidak punya bagian '## [$TAG]'; memakai catatan default"
+            echo "Rilis v$TAG." > notes.md
+          fi
+          cat notes.md
+
+      - name: Terbitkan Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          gh release create "$GITHUB_REF_NAME" \
+            sisku-exam-ghost.user.js \
+            --title "v${GITHUB_REF_NAME#v}" \
+            --notes-file notes.md
+          gh release view "$GITHUB_REF_NAME" --json assets --jq '.assets[].name'

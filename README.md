@@ -9,9 +9,11 @@ Script ini memotong ketiga sinyal itu dan mengirim heartbeat sendiri, sehingga t
 ## Pasang
 
 1. Pasang Violentmonkey atau Tampermonkey.
-2. Tambahkan berkas versi terbaru dari folder `v<versi>/` sebagai script baru.
+2. Buka [sisku-exam-ghost.user.js](https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js) — manajer userscript akan menawarkan instalasi.
 3. Buka SISKU, login, mulai ujian dengan cara normal.
 4. Badge **GHOST ON** muncul di kiri bawah; klik untuk pause/resume.
+
+Pasang sekali saja. Pembaruan berikutnya otomatis lewat `@updateURL` (Tampermonkey memeriksa sekali sehari secara default, Violentmonkey lebih sering).
 
 Urutan wajib: halaman ujian harus sudah di-start normal lebih dulu, supaya `sessionId` presence terekam.
 
@@ -27,7 +29,29 @@ Urutan wajib: halaman ujian harus sudah di-start normal lebih dulu, supaya `sess
 | v1.0 | Spoof `hidden`/`visibilityState`/`hasFocus`, blok listener pemicu, rewrite fetch presence, heartbeat 20 dtk, badge toggle |
 | v1.1 | Tambah pelacakan kondisi tab asli (`realHidden`) + cache GET 12 dtk saat tab tersembunyi; pindahkan lapor "kembali" ke dalam gate |
 
-Lihat `CHANGELOG.md` untuk detail per versi.
+Lihat `CHANGELOG.md` untuk detail per versi, dan tab [Releases](https://github.com/fadheelahmadalfaiz/ghost-exam/releases) untuk berkas tiap versi.
+
+## Rilis
+
+Rilis = tag Git. Workflow `release.yml` memvalidasi tag terhadap `@version`, mengambil catatan dari `CHANGELOG.md`, lalu menerbitkan Release dengan `.user.js` terlampir.
+
+```powershell
+# 1. tambahkan bagian '## [1.2]' di CHANGELOG.md
+# 2. jalankan
+.\scripts\release.ps1 1.2
+```
+
+Script menaikkan `@version`, commit, tag `v1.2`, lalu push commit + tag. Tag yang terkirim memicu workflow.
+
+URL yang dipakai manajer userscript:
+
+| Keperluan | URL |
+| --- | --- |
+| Install & auto-update | `releases/latest/download/sisku-exam-ghost.user.js` |
+| Versi terkunci (debug) | `releases/download/v1.1/sisku-exam-ghost.user.js` |
+| Commit terbaru di `main` | `raw.githubusercontent.com/.../main/sisku-exam-ghost.user.js` |
+
+`latest` hanya bergerak saat Release terbit, jadi commit rusak di `main` tidak pernah sampai ke pemasangan otomatis. Jangan mengarahkan `@updateURL` ke `main` — itu menjadikan setiap commit sebagai rilis.
 
 ## Celah yang diketahui (belum ditangani)
 
@@ -46,10 +70,11 @@ Lihat `CHANGELOG.md` untuk detail per versi.
 ## Struktur
 
 ```
-v1.0/sisku-exam-ghost.user.js
-v1.1/sisku-exam-ghost.user.js
+sisku-exam-ghost.user.js       # sumber kanonik, selalu versi terbaru
 CHANGELOG.md
 README.md
+scripts/release.ps1            # bump @version + commit + tag + push
+.github/workflows/release.yml  # tag -> Release + asset
 ```
 
-Berkas soal terpisah untuk menyalin naskah: `sisku-exam-capture.user.js` (belum di repo ini).
+Versi lama tidak disimpan sebagai folder; ambil dari tag (`v1.0`, `v1.1`) atau tab Releases. Berkas soal terpisah untuk menyalin naskah: `sisku-exam-capture.user.js` (belum di repo ini).

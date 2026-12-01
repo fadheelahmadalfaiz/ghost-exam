@@ -1,11 +1,14 @@
 // ==UserScript==
 // @name         SISKU Exam Ghost (anti-keluar-layar)
 // @namespace    sisku.exam.ghost
-// @version      1.0
+// @version      1.1
 // @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here'.
 // @match        https://sisku.up.railway.app/*
 // @run-at       document-start
 // @grant        none
+// @updateURL    https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
+// @downloadURL  https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
+// @supportURL   https://github.com/fadheelahmadalfaiz/ghost-exam/issues
 // ==/UserScript==
 
 /*  Cara pakai
@@ -27,11 +30,13 @@
 
   const state = {
     enabled: true,
+    realHidden: false,
     sessionId: '',
     lastBody: { state: 'here', leaveCount: 0, answered: 0 },
     timer: null,
     worker: null,
-    hits: 0
+    hits: 0,
+    recentGet: new Map()
   };
   window.__siskuGhost = state;
 
@@ -73,6 +78,10 @@
   // Gerbang capture paling awal: matikan propagasi event pemicu
   // (capture di window & document sebelum listener app mana pun)
   const gate = (event) => {
+    if (event.type === 'visibilitychange') {
+      state.realHidden = !!(document.visibilityState === 'hidden');
+      if (!state.realHidden && state.enabled) setTimeout(beat, 300);
+    }
     if (!isBlocked(event.type)) return;
     if (event.type === 'visibilitychange' && !state.enabled) return;
     event.stopImmediatePropagation();
@@ -99,6 +108,24 @@
       delete patched.awayMs;
       state.lastBody = patched;
       init = Object.assign({}, init, { body: JSON.stringify(patched) });
+    }
+    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
+    // Saat tab benar-benar tersembunyi, document.hidden sudah di-spoof jadi false,
+    // jadi polling app tidak lagi berhenti sendiri. Rem GET berulang supaya limit 40/15 mnt tidak jebol.
+    if (state.enabled && state.realHidden && method === 'GET' && url.startsWith('/api/v1/')) {
+      const hit = state.recentGet.get(url);
+      if (hit && Date.now() - hit.t < 12_000) {
+        return Promise.resolve(new Response(hit.text, { status: hit.status, headers: hit.headers }));
+      }
+      return origFetch(input, init).then(async (res) => {
+        const copy = res.clone();
+        try {
+          const text = await copy.text();
+          state.recentGet.set(url, { t: Date.now(), text, status: res.status, headers: res.headers });
+          if (state.recentGet.size > 120) state.recentGet.delete(state.recentGet.keys().next().value);
+        } catch (_) {}
+        return res;
+      });
     }
     return origFetch(input, init);
   };
