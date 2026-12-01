@@ -2,6 +2,42 @@
 
 Format mengikuti Keep a Changelog; versi mengikuti header `@version` userscript.
 
+## [1.3]
+
+### Diperbaiki
+- `hasFocus()` tidak lagi selalu `true`: hanya dipaksa di dalam runner ujian (`#exam-runner` terlihat), di luar itu memakai nilai asli.
+- `blur` dan `focusout` hanya diblokir selama ujian aktif, sehingga form lain di aplikasi tidak kehilangan sinyal fokus.
+- Gerbang event didaftarkan juga di `window` (simpul pertama fase capture) untuk `visibilitychange`, `pagehide`, `blur`, dan `focusout`, sehingga tidak bergantung pada urutan pendaftaran di `document`.
+- `AudioContext` dibangun ulang dan di-`resume()` pada interaksi pertama (`pointerdown`/`keydown`/`touchstart`), bukan hanya sekali saat boot.
+- `answered` dihitung sekali per heartbeat dan disimpan ke `state.lastAnswered`, tidak lagi menghitung DOM dua kali.
+
+### Ditambahkan
+- `window.addEventListener('online')` mereset backoff dan langsung mengirim heartbeat setelah koneksi pulih.
+- Cache GET menolak respons `Cache-Control: no-store`, kunci cache menyertakan method, dan TTL diturunkan 12 detik menjadi 8 detik.
+
+### Catatan
+- `pageshow` dan `visibilitychange` tetap mengirim `here` segera untuk memulihkan status `TERPUTUS`.
+
+## [1.2]
+
+### Ditambahkan
+- Backoff rate limit: header `ratelimit` dibaca dari setiap respons; bila sisa `r<=8` jeda heartbeat dinaikkan ke 35 detik selama 3 menit, dan respons `429` menunda 30 detik.
+- `answered` dihitung ulang dari DOM (`#exam-question-list .exam-question`) setiap heartbeat, tidak lagi menyalin body terakhir.
+- Hook `fetch` mengenali pemanggilan berbentuk objek `Request`, termasuk untuk presence.
+- Penjaga throttle: `AudioContext` senyap selama ujian supaya timer tidak dilambatkan di tab latar; fallback ke timer biasa bila tidak tersedia.
+- Laporan `here` saat `pageshow` (pemulihan bfcache).
+
+### Diperbaiki
+- Spoof `window.onblur`/`window.onfocus` kini memakai accessor ber-setter, sehingga assignment `window.onblur = fn` berfungsi.
+- `addEventListener` membungkus semua listener pada event yang diblokir (bukan hanya saat aktif), dan `removeEventListener` memetakan kembali ke wrapper — listener aplikasi tetap bisa dicabut.
+- Toggle OFF sekarang memulihkan descriptor asli seluruh properti yang di-spoof.
+- `realHidden` diinisialisasi dari `document.visibilityState` sebelum spoof, jadi benar walau halaman dibuka dalam keadaan tab tersembunyi.
+- Cache GET hanya untuk respons sukses bertipe `json`/`text`; 4xx/5xx dan respons biner diteruskan apa adanya.
+- Heartbeat memakai penjadwalan adaptif (`setTimeout` berantai), bukan interval tetap.
+
+### Catatan
+- Worker `blob:` dihapus karena kemungkinan ditolak CSP `default-src 'self'`; penggantinya `AudioContext` + timer adaptif.
+
 ## [1.1]
 
 ### Ditambahkan

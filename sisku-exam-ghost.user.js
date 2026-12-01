@@ -1,23 +1,21 @@
 // ==UserScript==
 // @name         SISKU Exam Ghost (anti-keluar-layar)
 // @namespace    sisku.exam.ghost
-// @version      1.1
-// @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here'.
+// @version      1.3
+// @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here' dengan backoff rate limit.
 // @match        https://sisku.up.railway.app/*
-// @run-at       document-start
-// @grant        none
 // @updateURL    https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
 // @downloadURL  https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
 // @supportURL   https://github.com/fadheelahmadalfaiz/ghost-exam/issues
+// @run-at       document-start
+// @grant        none
 // ==/UserScript==
 
 /*  Cara pakai
     1. Pasang Violentmonkey / Tampermonkey, tambah file ini sebagai script baru.
-    2. Buka SISKU, login, masuk ujian seperti biasa (Mulai ujian seperti normal).
-    3. Indikator "GHOST ON" muncul kiri bawah = aktif. Klik untuk pause/resume.
-    Syarat agar brute script ini jalan:
-    - Halaman ujian yang sama (sesi) harus sudah di-start dengan cara normal, supaya
-      sessionId & endpoint presence-nya sudah terekam dulu.
+    2. Buka SISKU, login, masuk ujian seperti normal.
+    3. Badge "GHOST ON" kiri bawah = aktif. Klik untuk pause/resume.
+    Syarat: sesi ujian harus sudah di-start normal lebih dulu agar sessionId terekam.
 */
 
 (function () {
@@ -26,137 +24,299 @@
   if (window.__siskuGhost) return;
 
   const HEARTBEAT_MS = 20_000;
+  const HEARTBEAT_SLOW_MS = 35_000;
+  const BACKOFF_MS = 30_000;
+  const CACHE_TTL = 8_000;
+  const RL_LOW_FOR = 180_000;
   const BLOCKED_EVENTS = ['visibilitychange', 'blur', 'pagehide', 'focusout'];
+  const EXAM_ONLY_EVENTS = ['blur', 'focusout'];
+
+  // nilai asli diambil sebelum spoof supaya bisa dipulihkan dan dipakai sebagai fallback
+  const originalHasFocus = Document.prototype.hasFocus;
+  const originalDescriptors = [
+    [Document.prototype, 'hidden'],
+    [Document.prototype, 'visibilityState'],
+    [Document.prototype, 'webkitVisibilityState'],
+    [Document.prototype, 'webkitHidden'],
+    [Document.prototype, 'hasFocus'],
+    [window, 'onblur'],
+    [window, 'onfocus']
+  ].map(([target, prop]) => [target, prop, Object.getOwnPropertyDescriptor(target, prop)]);
 
   const state = {
     enabled: true,
-    realHidden: false,
+    realHidden: document.visibilityState === 'hidden',
+    spoofed: false,
     sessionId: '',
-    lastBody: { state: 'here', leaveCount: 0, answered: 0 },
+    lastAnswered: 0,
     timer: null,
-    worker: null,
     hits: 0,
-    recentGet: new Map()
+    rlLowUntil: 0,
+    backoffUntil: 0,
+    recentGet: new Map(),
+    audio: null,
+    lastBeatAt: 0
   };
   window.__siskuGhost = state;
 
-  // ---------- 1. Spoof properti document ----------
-  const spoof = (proto, prop, value) => {
-    try {
-      Object.defineProperty(proto, prop, {
-        configurable: true,
-        get() { return typeof value === 'function' ? value() : value; }
-      });
-    } catch (_) {}
+  const examActive = () => {
+    const runner = document.querySelector('#exam-runner');
+    return Boolean(runner && !runner.hidden);
   };
 
-  spoof(Document.prototype, 'hidden', false);
-  spoof(Document.prototype, 'visibilityState', 'visible');
-  spoof(Document.prototype, 'webkitVisibilityState', 'visible');
-  spoof(Document.prototype, 'webkitHidden', false);
-  spoof(Document.prototype, 'hasFocus', () => true);
-  spoof(window, 'onblur', null);
-  spoof(window, 'onfocus', null);
+  // ---------- 1. Spoof properti document ----------
+  const applySpoof = () => {
+    if (state.spoofed) return;
+    state.spoofed = true;
+    const define = (target, prop, desc) => {
+      try { Object.defineProperty(target, prop, desc); } catch (_) {}
+    };
+    define(Document.prototype, 'hidden', { configurable: true, get: () => false });
+    define(Document.prototype, 'visibilityState', { configurable: true, get: () => 'visible' });
+    define(Document.prototype, 'webkitVisibilityState', { configurable: true, get: () => 'visible' });
+    define(Document.prototype, 'webkitHidden', { configurable: true, get: () => false });
+    // hanya memaksa true di dalam ujian; di luar ujian ikut nilai asli
+    define(Document.prototype, 'hasFocus', {
+      configurable: true,
+      writable: true,
+      value() { return state.enabled && examActive() ? true : originalHasFocus.call(document); }
+    });
+    // accessor ber-setter supaya assignment `window.onblur = fn` tetap berfungsi
+    ['onblur', 'onfocus'].forEach((prop) => {
+      let stored = null;
+      define(window, prop, {
+        configurable: true,
+        get: () => stored,
+        set: (fn) => { stored = fn; }
+      });
+    });
+  };
 
-  // ---------- 2. Blok listener app untuk event pemicu ----------
-  const isBlocked = (type) => state.enabled && BLOCKED_EVENTS.includes(String(type));
+  const revertSpoof = () => {
+    if (!state.spoofed) return;
+    state.spoofed = false;
+    originalDescriptors.forEach(([target, prop, desc]) => {
+      try {
+        if (desc) Object.defineProperty(target, prop, desc);
+        else delete target[prop];
+      } catch (_) {}
+    });
+  };
+
+  applySpoof();
+
+  // ---------- 2. Blok listener: berbasis fase, tidak bergantung urutan ----------
+  const isBlocked = (type) => {
+    const name = String(type);
+    if (!state.enabled || !BLOCKED_EVENTS.includes(name)) return false;
+    if (EXAM_ONLY_EVENTS.includes(name)) return examActive();
+    return true;
+  };
 
   const origAddDoc = EventTarget.prototype.addEventListener;
+  const origRemoveDoc = EventTarget.prototype.removeEventListener;
+
+  let listenerSeq = 0;
+  const listenerIds = new WeakMap();
+  const idOf = (fn) => {
+    if (typeof fn !== 'function' && !(fn && typeof fn.handleEvent === 'function')) return 'nonfn';
+    let id = listenerIds.get(fn);
+    if (!id) { id = ++listenerSeq; listenerIds.set(fn, id); }
+    return id;
+  };
+  // target -> Map(key -> wrapper) agar removeEventListener tetap bekerja
+  const wrappers = new WeakMap();
+
+  const captureFlag = (options) => (typeof options === 'boolean' ? options : Boolean(options && options.capture));
+
   EventTarget.prototype.addEventListener = function (type, listener, options) {
-    if (isBlocked(type)) {
-      const wrapped = function (event) {
-        state.hits++;
-        paint();
-        return listener.call(this, event);
-      };
-      // app tetap mendaftar, tapi event-nya dimatikan di capture fase oleh gerbang di bawah
-      return origAddDoc.call(this, type, wrapped, options);
-    }
-    return origAddDoc.call(this, type, listener, options);
+    if (!listener || !BLOCKED_EVENTS.includes(String(type))) return origAddDoc.call(this, type, listener, options);
+    const key = `${type}|${captureFlag(options)}|${idOf(listener)}`;
+    let perTarget = wrappers.get(this);
+    if (!perTarget) { perTarget = new Map(); wrappers.set(this, perTarget); }
+
+    const wrapped = function (event) {
+      if (isBlocked(event.type)) { state.hits++; paint(); return undefined; }
+      return listener.call(this, event);
+    };
+    perTarget.set(key, wrapped);
+    return origAddDoc.call(this, type, wrapped, options);
   };
 
-  // Gerbang capture paling awal: matikan propagasi event pemicu
-  // (capture di window & document sebelum listener app mana pun)
+  EventTarget.prototype.removeEventListener = function (type, listener, options) {
+    const perTarget = wrappers.get(this);
+    const key = `${type}|${captureFlag(options)}|${idOf(listener)}`;
+    const wrapped = perTarget && perTarget.get(key);
+    if (wrapped) { perTarget.delete(key); return origRemoveDoc.call(this, type, wrapped, options); }
+    return origRemoveDoc.call(this, type, listener, options);
+  };
+
+  // Gerbang di window fase capture = simpul pertama rantai propagasi, jadi tetap jalan
+  // walau listener aplikasi sudah terdaftar lebih dulu di document.
   const gate = (event) => {
     if (event.type === 'visibilitychange') {
       state.realHidden = !!(document.visibilityState === 'hidden');
       if (!state.realHidden && state.enabled) setTimeout(beat, 300);
     }
     if (!isBlocked(event.type)) return;
-    if (event.type === 'visibilitychange' && !state.enabled) return;
     event.stopImmediatePropagation();
     event.stopPropagation();
     state.hits++;
     paint();
   };
-  origAddDoc.call(window, 'blur', gate, true);
+  origAddDoc.call(window, 'visibilitychange', gate, true);
   origAddDoc.call(window, 'pagehide', gate, true);
+  origAddDoc.call(window, 'blur', gate, true);
+  origAddDoc.call(window, 'focusout', gate, true);
   origAddDoc.call(document, 'visibilitychange', gate, true);
+  origAddDoc.call(document, 'pagehide', gate, true);
+  origAddDoc.call(document, 'blur', gate, true);
   origAddDoc.call(document, 'focusout', gate, true);
 
-  // ---------- 3. Rewrite fetch presence -> selalu 'here', leaveCount 0 ----------
+  // ---------- 3. Hook fetch: rewrite presence + rem GET + backoff ----------
   const origFetch = window.fetch.bind(window);
-  window.fetch = function (input, init) {
-    const url = typeof input === 'string' ? input : (input && input.url) || '';
-    const isPresence = /\/api\/v1\/exams\/[^/]+\/presence/.test(url);
-    if (isPresence && init && init.method === 'POST' && state.enabled) {
-      const m = url.match(/\/api\/v1\/exams\/([^/]+)\/presence/);
-      if (m) state.sessionId = decodeURIComponent(m[1]);
-      let body = {};
-      try { body = JSON.parse(init.body || '{}'); } catch (_) { body = {}; }
-      const patched = Object.assign({}, body, { state: 'here', leaveCount: 0 });
-      delete patched.awayMs;
-      state.lastBody = patched;
-      init = Object.assign({}, init, { body: JSON.stringify(patched) });
-    }
-    const method = ((init && init.method) || (input && input.method) || 'GET').toUpperCase();
-    // Saat tab benar-benar tersembunyi, document.hidden sudah di-spoof jadi false,
-    // jadi polling app tidak lagi berhenti sendiri. Rem GET berulang supaya limit 40/15 mnt tidak jebol.
-    if (state.enabled && state.realHidden && method === 'GET' && url.startsWith('/api/v1/')) {
-      const hit = state.recentGet.get(url);
-      if (hit && Date.now() - hit.t < 12_000) {
-        return Promise.resolve(new Response(hit.text, { status: hit.status, headers: hit.headers }));
+
+  const countAnswered = () => {
+    const cards = document.querySelectorAll('#exam-question-list .exam-question');
+    let total = 0;
+    cards.forEach((card) => {
+      const controls = card.querySelectorAll('input, textarea');
+      for (const control of controls) {
+        if (control.type === 'radio' || control.type === 'checkbox') { if (control.checked) { total++; break; } }
+        else if (String(control.value || '').trim()) { total++; break; }
       }
-      return origFetch(input, init).then(async (res) => {
-        const copy = res.clone();
-        try {
-          const text = await copy.text();
-          state.recentGet.set(url, { t: Date.now(), text, status: res.status, headers: res.headers });
-          if (state.recentGet.size > 120) state.recentGet.delete(state.recentGet.keys().next().value);
-        } catch (_) {}
-        return res;
-      });
-    }
-    return origFetch(input, init);
+    });
+    return total;
   };
 
-  // ---------- 4. Heartbeat sendiri (worker, tahan throttling) ----------
+  const readPresenceBody = (payload) => {
+    try {
+      const body = JSON.parse(payload || '{}');
+      body.state = 'here';
+      body.leaveCount = 0;
+      body.answered = Math.max(countAnswered(), Number(body.answered) || 0);
+      delete body.awayMs;
+      return JSON.stringify(body);
+    } catch (_) {
+      return JSON.stringify({ state: 'here', leaveCount: 0, answered: countAnswered() });
+    }
+  };
+
+  const noteRateLimit = (headers) => {
+    const raw = headers && headers.get && headers.get('ratelimit');
+    if (!raw) return;
+    const match = raw.match(/r=(\d+)/);
+    if (!match) return;
+    if (Number(match[1]) <= 8) state.rlLowUntil = Date.now() + RL_LOW_FOR;
+  };
+
+  window.fetch = function (input, init) {
+    const isRequest = typeof Request !== 'undefined' && input instanceof Request;
+    const url = isRequest ? input.url : (typeof input === 'string' ? input : (input && input.url) || '');
+    const method = ((init && init.method) || (isRequest && input.method) || 'GET').toUpperCase();
+
+    const sessionMatch = url.match(/\/api\/v1\/exams\/([^/]+)\/(?:presence|start|submit)/);
+    if (sessionMatch) state.sessionId = decodeURIComponent(sessionMatch[1]);
+
+    if (state.enabled && method === 'POST' && /\/presence$/.test(url)) {
+      if (isRequest) {
+        const clone = input.clone();
+        return clone.text().then((text) => origFetch(new Request(clone, {
+          method: 'POST',
+          body: readPresenceBody(text)
+        })));
+      }
+      init = Object.assign({}, init, { body: readPresenceBody(init && init.body) });
+    }
+
+    const cacheableGet = state.enabled && state.realHidden && method === 'GET' && url.startsWith('/api/v1/');
+    if (!cacheableGet) return origFetch(input, init);
+
+    const key = method + ' ' + url;
+    const hit = state.recentGet.get(key);
+    if (hit && Date.now() - hit.t < CACHE_TTL) {
+      return Promise.resolve(new Response(hit.text, { status: hit.status, headers: hit.headers }));
+    }
+    return origFetch(input, init).then(async (res) => {
+      noteRateLimit(res.headers);
+      if (res.status >= 400) return res;
+      const type = res.headers.get('content-type') || '';
+      if (!/json|text/.test(type)) return res;
+      if (res.headers.get('cache-control') === 'no-store') return res;
+      const copy = res.clone();
+      try {
+        const text = await copy.text();
+        state.recentGet.set(key, { t: Date.now(), text, status: res.status, headers: res.headers });
+        if (state.recentGet.size > 120) state.recentGet.delete(state.recentGet.keys().next().value);
+      } catch (_) {}
+      return res;
+    });
+  };
+
+  // ---------- 4. Heartbeat: jadwal adaptif + penjaga throttle audio ----------
+  const keepAliveAudio = () => {
+    if (state.audio) return;
+    try {
+      const Ctx = window.AudioContext || window.webkitAudioContext;
+      if (!Ctx) return;
+      const ctx = new Ctx();
+      const osc = ctx.createOscillator();
+      const gain = ctx.createGain();
+      gain.gain.value = 0.0001;
+      osc.connect(gain).connect(ctx.destination);
+      osc.start();
+      state.audio = { ctx, osc };
+      resumeAudio();
+    } catch (_) {}
+  };
+
+  const resumeAudio = () => {
+    if (state.audio && state.audio.ctx.state === 'suspended') state.audio.ctx.resume().catch(() => {});
+  };
+
+  const dropAudio = () => {
+    if (!state.audio) return;
+    try { state.audio.osc.stop(); state.audio.ctx.close(); } catch (_) {}
+    state.audio = null;
+  };
+
+  const nextDelay = () => {
+    const now = Date.now();
+    if (state.backoffUntil > now) return Math.max(4000, state.backoffUntil - now);
+    return state.rlLowUntil > now ? HEARTBEAT_SLOW_MS : HEARTBEAT_MS;
+  };
+
   function beat() {
     if (!state.enabled || !state.sessionId) return;
+    state.lastBeatAt = Date.now();
+    state.lastAnswered = countAnswered();
     origFetch('/api/v1/exams/' + encodeURIComponent(state.sessionId) + '/presence', {
       method: 'POST',
       credentials: 'same-origin',
       keepalive: true,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify(Object.assign({}, state.lastBody, { state: 'here', leaveCount: 0 }))
+      body: JSON.stringify({ state: 'here', leaveCount: 0, answered: state.lastAnswered })
+    }).then((res) => {
+      noteRateLimit(res.headers);
+      if (res.status === 429) state.backoffUntil = Date.now() + BACKOFF_MS;
     }).catch(() => {});
   }
 
+  function schedule() {
+    clearTimeout(state.timer);
+    if (!state.enabled) return;
+    state.timer = setTimeout(() => { beat(); schedule(); }, nextDelay());
+  }
+
   function startTimer() {
-    stopTimer();
-    const src = 'let t=null;onmessage=e=>{if(e.data==="start"){clearInterval(t);t=setInterval(()=>postMessage(1),' + HEARTBEAT_MS + ');}if(e.data==="stop"){clearInterval(t);t=null;}};';
-    try {
-      state.worker = new Worker(URL.createObjectURL(new Blob([src], { type: 'text/javascript' })));
-      state.worker.onmessage = beat;
-      state.worker.postMessage('start');
-    } catch (_) {
-      state.timer = setInterval(beat, HEARTBEAT_MS);
-    }
+    keepAliveAudio();
+    schedule();
   }
 
   function stopTimer() {
-    if (state.worker) { try { state.worker.postMessage('stop'); state.worker.terminate(); } catch (_) {} state.worker = null; }
-    if (state.timer) { clearInterval(state.timer); state.timer = null; }
+    clearTimeout(state.timer);
+    state.timer = null;
+    dropAudio();
   }
 
   // ---------- 5. Indikator ----------
@@ -165,7 +325,9 @@
     if (!badge) return;
     badge.textContent = state.enabled ? 'GHOST ON' : 'GHOST OFF';
     badge.style.background = state.enabled ? '#065f46' : '#b91c1c';
-    badge.title = 'Anti keluar layar: ' + (state.enabled ? 'AKTIF' : 'NONAKTIF') + ' · event dicegat: ' + state.hits;
+    badge.title = 'Anti keluar layar: ' + (state.enabled ? 'AKTIF' : 'NONAKTIF') +
+      ' · event dicegat: ' + state.hits +
+      ' · jeda: ' + Math.round(nextDelay() / 1000) + 's';
   }
 
   function mount() {
@@ -175,7 +337,8 @@
       'font:600 11px/1.2 system-ui,sans-serif;color:#fff;background:#065f46;opacity:.85;cursor:pointer;letter-spacing:.4px';
     badge.addEventListener('click', () => {
       state.enabled = !state.enabled;
-      if (state.enabled) { startTimer(); beat(); } else { stopTimer(); }
+      if (state.enabled) { applySpoof(); startTimer(); beat(); }
+      else { stopTimer(); revertSpoof(); }
       paint();
     });
     document.body.append(badge);
@@ -187,13 +350,19 @@
     mount();
     startTimer();
     beat();
-    // jaga-jaga kalau app mengganti document.body / SPA re-render
     setInterval(() => { if (!document.body.contains(badge)) mount(); }, 3000);
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  // ---------- 6. Kalau benar-benar terlihat balik, kirim 'here' segera ----------
+  // Interaksi pertama membangunkan AudioContext (Chromium menangguhkannya sebelum gesture)
+  ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
+    document.addEventListener(ev, () => { if (state.enabled) { keepAliveAudio(); resumeAudio(); } }, { passive: true });
+  });
+
+  // ---------- 6. Sinyal pemulihan ----------
   origAddDoc.call(document, 'visibilitychange', () => { if (state.enabled) setTimeout(beat, 300); }, true);
+  origAddDoc.call(window, 'pageshow', () => { if (state.enabled) setTimeout(beat, 500); }, true);
+  window.addEventListener('online', () => { if (state.enabled) { state.backoffUntil = 0; beat(); } });
 })();

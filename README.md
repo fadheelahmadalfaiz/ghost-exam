@@ -28,6 +28,10 @@ Urutan wajib: halaman ujian harus sudah di-start normal lebih dulu, supaya `sess
 | --- | --- |
 | v1.0 | Spoof `hidden`/`visibilityState`/`hasFocus`, blok listener pemicu, rewrite fetch presence, heartbeat 20 dtk, badge toggle |
 | v1.1 | Tambah pelacakan kondisi tab asli (`realHidden`) + cache GET 12 dtk saat tab tersembunyi; pindahkan lapor "kembali" ke dalam gate |
+| v1.2 | Backoff rate limit, `answered` dari DOM, dukungan `Request`, penjaga throttle `AudioContext`, `pageshow`, pemulihan spoof saat OFF, perkakas rilis |
+| v1.3 | Spoof `hasFocus` dibatasi ke runner ujian, `blur`/`focusout` hanya diblokir saat ujian, gerbang ganda di `window`, resume audio saat interaksi, pemulihan koneksi `online`, cache 8 dtk + hormati `no-store` |
+
+File rilis ada di root (`sisku-exam-ghost.user.js`) dan itulah yang dipakai `@updateURL`; folder `v*/` menyimpan arsip per versi.
 
 Lihat `CHANGELOG.md` untuk detail per versi, dan tab [Releases](https://github.com/fadheelahmadalfaiz/ghost-exam/releases) untuk berkas tiap versi.
 
@@ -55,17 +59,11 @@ URL yang dipakai manajer userscript:
 
 ## Celah yang diketahui (belum ditangani)
 
-1. Worker heartbeat dibuat dari `blob:`; CSP situs `default-src 'self'` tanpa `worker-src` kemungkinan menolaknya, lalu jatuh ke `setInterval` yang di-throttle di tab latar.
-2. Urutan injeksi tak dijamin; bila `app.js` mendaftarkan listener lebih dulu, gate kalah urutan.
-3. Belum ada backoff terhadap `429`; heartbeat 20 dtk sendirian ≈ 45 req/15 mnt melawan kuota 40.
-4. Rewrite fetch hanya menangani `init.method` string; pemanggilan berbentuk `Request` lolos.
-5. `answered` hanya menyalin body terakhir, bukan dihitung dari DOM → progres di pengawas bisa basi.
-6. Cache menyimpan semua tipe respons termasuk 4xx/5xx, tanpa `Vary`; body streaming ikut dikonsumsi `clone()`.
-7. `realHidden` bernilai awal `false` bila halaman dibuka saat tab sudah tersembunyi.
-8. Toggle OFF tidak memulihkan getter asli; mode "normal" tidak benar-benar normal.
-9. `window.onblur = null` memblokir assignment `window.onblur = fn` berikutnya.
-10. `addEventListener` dibungkus fungsi baru, sehingga `removeEventListener` dengan referensi asli gagal.
-11. `pageshow` (pemulihan bfcache) tidak ditangani.
+1. Urutan injeksi masih bisa kalah bila ada skrip lain yang mendaftarkan listener di `window` fase capture lebih dulu; gate tidak bisa mencabut listener yang sudah ada.
+2. Penjaga throttle memakai `AudioContext`, yang di Chromium baru berjalan setelah satu interaksi pengguna (klik/ketikan). Tanpa interaksi, timer bisa tetap dilambatkan di tab latar.
+3. Kalau jaringan putus atau perangkat tidur, server tetap menandai `TERPUTUS`; laporan baru terkirim setelah koneksi/perangkat bangun.
+4. Saat tab tersembunyi, GET bertipe json/text masih bisa basi sampai 8 detik (respons 4xx/5xx dan `no-store` dikecualikan).
+5. `document.visibilityState` yang selalu `visible` bisa membuat polling internal aplikasi berjalan lebih rajin dari seharusnya; rem GET meredam, bukan menghilangkan.
 
 ## Struktur
 
@@ -75,6 +73,7 @@ CHANGELOG.md
 README.md
 scripts/release.ps1            # bump @version + commit + tag + push
 .github/workflows/release.yml  # tag -> Release + asset
+v1.0/ v1.2/                    # arsip per versi (tidak dirilis, hanya rujukan)
 ```
 
-Versi lama tidak disimpan sebagai folder; ambil dari tag (`v1.0`, `v1.1`) atau tab Releases. Berkas soal terpisah untuk menyalin naskah: `sisku-exam-capture.user.js` (belum di repo ini).
+Versi lama diambil dari tag (`v1.0`, `v1.1`) atau tab Releases. Folder `v*/` hanya arsip lokal untuk membandingkan perubahan dan tidak perlu di-commit. Berkas soal terpisah untuk menyalin naskah: `sisku-exam-capture.user.js` (belum di repo ini).
