@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISKU Exam Ghost (anti-keluar-layar)
 // @namespace    sisku.exam.ghost
-// @version      1.3
+// @version      1.2
 // @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here' dengan backoff rate limit.
 // @match        https://sisku.up.railway.app/*
 // @updateURL    https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
@@ -26,22 +26,14 @@
   const HEARTBEAT_MS = 20_000;
   const HEARTBEAT_SLOW_MS = 35_000;
   const BACKOFF_MS = 30_000;
-  const CACHE_TTL = 8_000;
+  const CACHE_TTL = 12_000;
   const RL_LOW_FOR = 180_000;
   const BLOCKED_EVENTS = ['visibilitychange', 'blur', 'pagehide', 'focusout'];
-  const EXAM_ONLY_EVENTS = ['blur', 'focusout'];
 
-  // nilai asli diambil sebelum spoof supaya bisa dipulihkan dan dipakai sebagai fallback
-  const originalHasFocus = Document.prototype.hasFocus;
-  const originalDescriptors = [
-    [Document.prototype, 'hidden'],
-    [Document.prototype, 'visibilityState'],
-    [Document.prototype, 'webkitVisibilityState'],
-    [Document.prototype, 'webkitHidden'],
-    [Document.prototype, 'hasFocus'],
-    [window, 'onblur'],
-    [window, 'onfocus']
-  ].map(([target, prop]) => [target, prop, Object.getOwnPropertyDescriptor(target, prop)]);
+  // kondisi asli sebelum di-spoof, untuk bisa dipulihkan saat toggle OFF
+  const desktopTargets = [Document.prototype, Document.prototype, Document.prototype, Document.prototype, Document.prototype, window, window];
+  const desktopProps = ['hidden', 'visibilityState', 'webkitVisibilityState', 'webkitHidden', 'hasFocus', 'onblur', 'onfocus'];
+  const originalDescriptors = desktopProps.map((prop, i) => [desktopTargets[i], prop, Object.getOwnPropertyDescriptor(desktopTargets[i], prop)]);
 
   const state = {
     enabled: true,
@@ -50,6 +42,7 @@
     sessionId: '',
     lastAnswered: 0,
     timer: null,
+    worker: null,
     hits: 0,
     rlLowUntil: 0,
     backoffUntil: 0,
@@ -59,28 +52,18 @@
   };
   window.__siskuGhost = state;
 
-  const examActive = () => {
-    const runner = document.querySelector('#exam-runner');
-    return Boolean(runner && !runner.hidden);
-  };
-
   // ---------- 1. Spoof properti document ----------
   const applySpoof = () => {
     if (state.spoofed) return;
     state.spoofed = true;
-    const define = (target, prop, desc) => {
-      try { Object.defineProperty(target, prop, desc); } catch (_) {}
+    const define = (proto, prop, desc) => {
+      try { Object.defineProperty(proto, prop, desc); } catch (_) {}
     };
     define(Document.prototype, 'hidden', { configurable: true, get: () => false });
     define(Document.prototype, 'visibilityState', { configurable: true, get: () => 'visible' });
     define(Document.prototype, 'webkitVisibilityState', { configurable: true, get: () => 'visible' });
     define(Document.prototype, 'webkitHidden', { configurable: true, get: () => false });
-    // hanya memaksa true di dalam ujian; di luar ujian ikut nilai asli
-    define(Document.prototype, 'hasFocus', {
-      configurable: true,
-      writable: true,
-      value() { return state.enabled && examActive() ? true : originalHasFocus.call(document); }
-    });
+    define(Document.prototype, 'hasFocus', { configurable: true, writable: true, value: () => true });
     // accessor ber-setter supaya assignment `window.onblur = fn` tetap berfungsi
     ['onblur', 'onfocus'].forEach((prop) => {
       let stored = null;
@@ -105,13 +88,8 @@
 
   applySpoof();
 
-  // ---------- 2. Blok listener: berbasis fase, tidak bergantung urutan ----------
-  const isBlocked = (type) => {
-    const name = String(type);
-    if (!state.enabled || !BLOCKED_EVENTS.includes(name)) return false;
-    if (EXAM_ONLY_EVENTS.includes(name)) return examActive();
-    return true;
-  };
+  // ---------- 2. Blok listener: order-independent ----------
+  const isBlocked = (type) => state.enabled && BLOCKED_EVENTS.includes(String(type));
 
   const origAddDoc = EventTarget.prototype.addEventListener;
   const origRemoveDoc = EventTarget.prototype.removeEventListener;
@@ -151,8 +129,7 @@
     return origRemoveDoc.call(this, type, listener, options);
   };
 
-  // Gerbang di window fase capture = simpul pertama rantai propagasi, jadi tetap jalan
-  // walau listener aplikasi sudah terdaftar lebih dulu di document.
+  // Gerbang capture: memutus event sebelum sampai ke listener mana pun
   const gate = (event) => {
     if (event.type === 'visibilitychange') {
       state.realHidden = !!(document.visibilityState === 'hidden');
@@ -164,13 +141,9 @@
     state.hits++;
     paint();
   };
-  origAddDoc.call(window, 'visibilitychange', gate, true);
-  origAddDoc.call(window, 'pagehide', gate, true);
   origAddDoc.call(window, 'blur', gate, true);
-  origAddDoc.call(window, 'focusout', gate, true);
+  origAddDoc.call(window, 'pagehide', gate, true);
   origAddDoc.call(document, 'visibilitychange', gate, true);
-  origAddDoc.call(document, 'pagehide', gate, true);
-  origAddDoc.call(document, 'blur', gate, true);
   origAddDoc.call(document, 'focusout', gate, true);
 
   // ---------- 3. Hook fetch: rewrite presence + rem GET + backoff ----------
@@ -215,12 +188,13 @@
     const url = isRequest ? input.url : (typeof input === 'string' ? input : (input && input.url) || '');
     const method = ((init && init.method) || (isRequest && input.method) || 'GET').toUpperCase();
 
-    const sessionMatch = url.match(/\/api\/v1\/exams\/([^/]+)\/(?:presence|start|submit)/);
-    if (sessionMatch) state.sessionId = decodeURIComponent(sessionMatch[1]);
+    const presenceMatch = url.match(/\/api\/v1\/exams\/([^/]+)\/(?:presence|start|submit)/);
+    if (presenceMatch) state.sessionId = decodeURIComponent(presenceMatch[1]);
 
     if (state.enabled && method === 'POST' && /\/presence$/.test(url)) {
       if (isRequest) {
         const clone = input.clone();
+        init = init || {};
         return clone.text().then((text) => origFetch(new Request(clone, {
           method: 'POST',
           body: readPresenceBody(text)
@@ -232,8 +206,7 @@
     const cacheableGet = state.enabled && state.realHidden && method === 'GET' && url.startsWith('/api/v1/');
     if (!cacheableGet) return origFetch(input, init);
 
-    const key = method + ' ' + url;
-    const hit = state.recentGet.get(key);
+    const hit = state.recentGet.get(url);
     if (hit && Date.now() - hit.t < CACHE_TTL) {
       return Promise.resolve(new Response(hit.text, { status: hit.status, headers: hit.headers }));
     }
@@ -242,11 +215,10 @@
       if (res.status >= 400) return res;
       const type = res.headers.get('content-type') || '';
       if (!/json|text/.test(type)) return res;
-      if (res.headers.get('cache-control') === 'no-store') return res;
       const copy = res.clone();
       try {
         const text = await copy.text();
-        state.recentGet.set(key, { t: Date.now(), text, status: res.status, headers: res.headers });
+        state.recentGet.set(url, { t: Date.now(), text, status: res.status, headers: res.headers });
         if (state.recentGet.size > 120) state.recentGet.delete(state.recentGet.keys().next().value);
       } catch (_) {}
       return res;
@@ -266,12 +238,11 @@
       osc.connect(gain).connect(ctx.destination);
       osc.start();
       state.audio = { ctx, osc };
-      resumeAudio();
+      if (ctx.state === 'suspended') {
+        const resume = () => { ctx.resume().catch(() => {}); };
+        ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => document.addEventListener(ev, resume, { once: true, passive: true }));
+      }
     } catch (_) {}
-  };
-
-  const resumeAudio = () => {
-    if (state.audio && state.audio.ctx.state === 'suspended') state.audio.ctx.resume().catch(() => {});
   };
 
   const dropAudio = () => {
@@ -289,13 +260,12 @@
   function beat() {
     if (!state.enabled || !state.sessionId) return;
     state.lastBeatAt = Date.now();
-    state.lastAnswered = countAnswered();
     origFetch('/api/v1/exams/' + encodeURIComponent(state.sessionId) + '/presence', {
       method: 'POST',
       credentials: 'same-origin',
       keepalive: true,
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ state: 'here', leaveCount: 0, answered: state.lastAnswered })
+      body: JSON.stringify({ state: 'here', leaveCount: 0, answered: Math.max(countAnswered(), state.lastAnswered) })
     }).then((res) => {
       noteRateLimit(res.headers);
       if (res.status === 429) state.backoffUntil = Date.now() + BACKOFF_MS;
@@ -356,13 +326,7 @@
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
 
-  // Interaksi pertama membangunkan AudioContext (Chromium menangguhkannya sebelum gesture)
-  ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
-    document.addEventListener(ev, () => { if (state.enabled) { keepAliveAudio(); resumeAudio(); } }, { passive: true });
-  });
-
-  // ---------- 6. Sinyal pemulihan ----------
+  // ---------- 6. Balik ke tab / pulih dari bfcache ----------
   origAddDoc.call(document, 'visibilitychange', () => { if (state.enabled) setTimeout(beat, 300); }, true);
   origAddDoc.call(window, 'pageshow', () => { if (state.enabled) setTimeout(beat, 500); }, true);
-  window.addEventListener('online', () => { if (state.enabled) { state.backoffUntil = 0; beat(); } });
 })();
