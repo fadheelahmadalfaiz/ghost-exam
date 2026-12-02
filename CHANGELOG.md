@@ -2,6 +2,29 @@
 
 Format mengikuti Keep a Changelog; versi mengikuti header `@version` userscript.
 
+## [1.5]
+
+### Ditambahkan
+- Kendali sentuh untuk HP: zona transparan 30x30 px di sudut kiri-bawah.
+  - Tekan lama 0,7 detik: aktif/nonaktif (getar 18 ms bila didukung).
+  - Ketuk 3x cepat: tampilkan status selama 2,4 detik.
+- Cadangan lewat URL tanpa reload: `#ghost=off`, `#ghost=on`, `#ghost=status`. Hash langsung dibersihkan dengan `history.replaceState` supaya tidak tertinggal di address bar.
+
+### Catatan
+- Pintasan `Ctrl+Shift+G/H/B` tetap berlaku untuk desktop.
+- Zona sentuh sengaja dibuat 30x30 px dan transparan agar tidak menutupi tombol aplikasi di sudut.
+
+## [1.4]
+
+### Diubah
+- Badge `GHOST ON` tidak lagi menempel di layar. Indikator permanen dihapus supaya tidak menjadi bukti visual bagi pengawas.
+- Kendali dipindah ke pintasan: `Ctrl+Shift+G` aktif/nonaktif, `Ctrl+Shift+H` status sementara, `Ctrl+Shift+B` tampilkan/sembunyikan badge kecil.
+- Setiap perubahan status memberi umpan balik berupa toast singkat (1,6 detik) yang hilang sendiri.
+- Ditambahkan kendali console: `__siskuGhost.setEnabled(false)` dan `__siskuGhost.status()`.
+
+### Catatan
+- Badge masih tersedia sebagai elemen tersembunyi (`hidden`) agar `Ctrl+Shift+B` bisa memunculkannya saat menelusuri masalah.
+
 ## [1.3]
 
 ### Diperbaiki

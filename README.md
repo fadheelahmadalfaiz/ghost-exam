@@ -11,7 +11,18 @@ Script ini memotong ketiga sinyal itu dan mengirim heartbeat sendiri, sehingga t
 1. Pasang Violentmonkey atau Tampermonkey.
 2. Buka [sisku-exam-ghost.user.js](https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js) — manajer userscript akan menawarkan instalasi.
 3. Buka SISKU, login, mulai ujian dengan cara normal.
-4. Badge **GHOST ON** muncul di kiri bawah; klik untuk pause/resume.
+4. Tidak ada badge di layar. Kendali:
+
+   **Desktop**
+   - `Ctrl+Shift+G` — aktif/nonaktif (muncul toast singkat)
+   - `Ctrl+Shift+H` — tampilkan status sebentar
+   - `Ctrl+Shift+B` — tampilkan/sembunyikan badge kecil
+   - Console — `__siskuGhost.setEnabled(false)`, `__siskuGhost.status()`
+
+   **HP (tanpa keyboard)**
+   - Tekan lama **sudut kiri-bawah** 0,7 detik — aktif/nonaktif
+   - Ketuk 3x cepat di titik yang sama — status
+   - URL: `#ghost=off`, `#ghost=on`, `#ghost=status`
 
 Pasang sekali saja. Pembaruan berikutnya otomatis lewat `@updateURL` (Tampermonkey memeriksa sekali sehari secara default, Violentmonkey lebih sering).
 
@@ -30,6 +41,8 @@ Urutan wajib: halaman ujian harus sudah di-start normal lebih dulu, supaya `sess
 | v1.1 | Tambah pelacakan kondisi tab asli (`realHidden`) + cache GET 12 dtk saat tab tersembunyi; pindahkan lapor "kembali" ke dalam gate |
 | v1.2 | Backoff rate limit, `answered` dari DOM, dukungan `Request`, penjaga throttle `AudioContext`, `pageshow`, pemulihan spoof saat OFF, perkakas rilis |
 | v1.3 | Spoof `hasFocus` dibatasi ke runner ujian, `blur`/`focusout` hanya diblokir saat ujian, gerbang ganda di `window`, resume audio saat interaksi, pemulihan koneksi `online`, cache 8 dtk + hormati `no-store` |
+| v1.4 | Indikator tidak lagi menempel di layar; kendali lewat pintasan `Ctrl+Shift+G/H/B` dan console; badge kecil hanya jika diminta |
+| v1.5 | Kendali sentuh untuk HP: tekan lama sudut kiri-bawah (ON/OFF), ketuk 3x (status), plus perintah URL `#ghost=off/on/status` |
 
 File rilis ada di root (`sisku-exam-ghost.user.js`) dan itulah yang dipakai `@updateURL`; folder `v*/` menyimpan arsip per versi.
 

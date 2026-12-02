@@ -1,8 +1,8 @@
 // ==UserScript==
 // @name         SISKU Exam Ghost (anti-keluar-layar)
 // @namespace    sisku.exam.ghost
-// @version      1.3
-// @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here' dengan backoff rate limit.
+// @version      1.5
+// @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here' dengan backoff rate limit. Indikator tersembunyi.
 // @match        https://sisku.up.railway.app/*
 // @updateURL    https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
 // @downloadURL  https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
@@ -14,7 +14,13 @@
 /*  Cara pakai
     1. Pasang Violentmonkey / Tampermonkey, tambah file ini sebagai script baru.
     2. Buka SISKU, login, masuk ujian seperti normal.
-    3. Badge "GHOST ON" kiri bawah = aktif. Klik untuk pause/resume.
+    3. Tidak ada badge di layar. Kendali:
+       Ctrl+Shift+G = aktif/nonaktif (ada toast singkat)
+       Ctrl+Shift+H = tampilkan status sebentar
+       Ctrl+Shift+B = tampilkan/sembunyikan badge kecil
+       HP: tekan lama sudut kiri-bawah 0,7 dtk = ON/OFF; ketuk 3x = status
+       URL: #ghost=off / #ghost=on / #ghost=status
+       Console: __siskuGhost.setEnabled(false) / __siskuGhost.status()
     Syarat: sesi ujian harus sudah di-start normal lebih dulu agar sessionId terekam.
 */
 
@@ -319,28 +325,57 @@
     dropAudio();
   }
 
-  // ---------- 5. Indikator ----------
+  // ---------- 5. Indikator (tersembunyi; kendali lewat pintasan) ----------
   let badge;
+  let toastEl;
+
+  const statusText = () => (state.enabled ? 'AKTIF' : 'NONAKTIF') +
+    ' · event dicegat: ' + state.hits +
+    ' · jeda: ' + Math.round(nextDelay() / 1000) + 's' +
+    (state.sessionId ? '' : ' · sesi belum terekam');
+
   function paint() {
     if (!badge) return;
     badge.textContent = state.enabled ? 'GHOST ON' : 'GHOST OFF';
     badge.style.background = state.enabled ? '#065f46' : '#b91c1c';
-    badge.title = 'Anti keluar layar: ' + (state.enabled ? 'AKTIF' : 'NONAKTIF') +
-      ' · event dicegat: ' + state.hits +
-      ' · jeda: ' + Math.round(nextDelay() / 1000) + 's';
+    badge.title = 'Anti keluar layar: ' + statusText();
+  }
+
+  function toast(message, ms = 1600) {
+    if (!document.body) return;
+    if (!toastEl || !document.body.contains(toastEl)) {
+      toastEl = document.createElement('div');
+      toastEl.style.cssText = 'position:fixed;left:50%;bottom:18px;transform:translateX(-50%);z-index:2147483647;' +
+        'padding:7px 12px;border-radius:999px;background:rgba(15,23,42,.9);color:#f8fafc;' +
+        'font:600 11px/1.3 system-ui,sans-serif;letter-spacing:.3px;pointer-events:none;opacity:0;' +
+        'transition:opacity .18s ease';
+      document.body.append(toastEl);
+    }
+    toastEl.textContent = message;
+    toastEl.style.opacity = '1';
+    clearTimeout(toastEl.hideTimer);
+    toastEl.hideTimer = setTimeout(() => { toastEl.style.opacity = '0'; }, ms);
+  }
+
+  function setEnabled(next) {
+    state.enabled = next;
+    if (state.enabled) { applySpoof(); startTimer(); beat(); }
+    else { stopTimer(); revertSpoof(); }
+    paint();
+  }
+
+  function toggleEnabled() {
+    setEnabled(!state.enabled);
+    toast('Ghost ' + (state.enabled ? 'AKTIF' : 'NONAKTIF') + ' · ' + statusText());
   }
 
   function mount() {
     badge = document.createElement('button');
     badge.type = 'button';
+    badge.hidden = true;
     badge.style.cssText = 'position:fixed;left:8px;bottom:8px;z-index:2147483647;padding:6px 9px;border:0;border-radius:8px;' +
       'font:600 11px/1.2 system-ui,sans-serif;color:#fff;background:#065f46;opacity:.85;cursor:pointer;letter-spacing:.4px';
-    badge.addEventListener('click', () => {
-      state.enabled = !state.enabled;
-      if (state.enabled) { applySpoof(); startTimer(); beat(); }
-      else { stopTimer(); revertSpoof(); }
-      paint();
-    });
+    badge.addEventListener('click', toggleEnabled);
     document.body.append(badge);
     paint();
   }
@@ -348,13 +383,90 @@
   const boot = () => {
     if (!document.body) return setTimeout(boot, 50);
     mount();
+    mountHotspot();
+    applyHashCommand();
     startTimer();
     beat();
-    setInterval(() => { if (!document.body.contains(badge)) mount(); }, 3000);
   };
 
   if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', boot);
   else boot();
+
+  // Pintasan: Ctrl+Shift+G = ON/OFF, Ctrl+Shift+H = status, Ctrl+Shift+B = tampilkan badge
+  document.addEventListener('keydown', (event) => {
+    if (!event.ctrlKey || !event.shiftKey || event.altKey) return;
+    const key = String(event.key || '').toLowerCase();
+    if (key === 'g') { event.preventDefault(); toggleEnabled(); }
+    else if (key === 'h') { event.preventDefault(); toast('Ghost ' + statusText(), 2400); }
+    else if (key === 'b') {
+      event.preventDefault();
+      badge.hidden = !badge.hidden;
+      toast('Badge ' + (badge.hidden ? 'disembunyikan' : 'ditampilkan'));
+    }
+  }, true);
+
+  // Kendali darurat dari console: __siskuGhost.setEnabled(false) / .status()
+  state.setEnabled = setEnabled;
+  state.status = () => ({ enabled: state.enabled, sessionId: state.sessionId, hits: state.hits, nextDelay: nextDelay() });
+
+  // ---------- 5b. Kendali sentuh (HP tanpa keyboard) ----------
+  // Zona 30x30 px di sudut kiri-bawah, transparan:
+  //   tekan lama 0,7 dtk  -> aktif/nonaktif
+  //   ketuk 3x cepat      -> tampilkan status
+  function mountHotspot() {
+    const spot = document.createElement('div');
+    spot.setAttribute('aria-hidden', 'true');
+    spot.style.cssText = 'position:fixed;left:0;bottom:0;width:30px;height:30px;z-index:2147483646;' +
+      'background:transparent;touch-action:manipulation;-webkit-tap-highlight-color:transparent';
+    let pressTimer = null;
+    let moved = false;
+    let taps = 0;
+    let tapTimer = null;
+
+    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
+
+    spot.addEventListener('touchstart', () => {
+      moved = false;
+      cancelPress();
+      pressTimer = setTimeout(() => {
+        pressTimer = null;
+        if (moved) return;
+        toggleEnabled();
+        if (navigator.vibrate) { try { navigator.vibrate(18); } catch (_) {} }
+      }, 700);
+    }, { passive: true });
+
+    spot.addEventListener('touchmove', () => { moved = true; cancelPress(); }, { passive: true });
+    spot.addEventListener('touchcancel', () => { moved = true; cancelPress(); }, { passive: true });
+
+    spot.addEventListener('touchend', () => {
+      if (!pressTimer) return;
+      cancelPress();
+      taps += 1;
+      clearTimeout(tapTimer);
+      tapTimer = setTimeout(() => { taps = 0; }, 900);
+      if (taps >= 3) {
+        taps = 0;
+        toast('Ghost ' + statusText(), 2400);
+      }
+    }, { passive: true });
+
+    spot.addEventListener('contextmenu', (event) => event.preventDefault());
+    document.body.append(spot);
+  }
+
+  // Cadangan lewat URL (tanpa reload): tambahkan #ghost=off / #ghost=on / #ghost=status
+  function applyHashCommand() {
+    const raw = String(location.hash || '').replace(/^#/, '');
+    if (!raw.toLowerCase().startsWith('ghost')) return;
+    const value = (raw.split(/[=:]/)[1] || '').toLowerCase();
+    if (value === 'off') setEnabled(false);
+    else if (value === 'on') setEnabled(true);
+    else toast('Ghost ' + statusText(), 2400);
+    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
+  }
+
+  window.addEventListener('hashchange', applyHashCommand);
 
   // Interaksi pertama membangunkan AudioContext (Chromium menangguhkannya sebelum gesture)
   ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
