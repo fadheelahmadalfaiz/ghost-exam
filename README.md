@@ -89,4 +89,4 @@ scripts/release.ps1            # bump @version + commit + tag + push
 v1.0/ v1.2/                    # arsip per versi (tidak dirilis, hanya rujukan)
 ```
 
-Versi lama diambil dari tag (`v1.0`, `v1.1`) atau tab Releases. Folder `v*/` hanya arsip lokal untuk membandingkan perubahan dan tidak perlu di-commit. Berkas soal terpisah untuk menyalin naskah: `sisku-exam-capture.user.js` (belum di repo ini).
+Versi lama diambil dari tag (`v1.0`, `v1.1`) atau tab Releases. Butuh menyalin naskah soal? Pasang [sisku-exam-capture](https://github.com/fadheelahmadalfaiz/sisku-exam-capture) — repo terpisah, independen dari bagian ini.
