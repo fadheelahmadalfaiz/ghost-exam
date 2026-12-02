@@ -1,7 +1,7 @@
 // ==UserScript==
 // @name         SISKU Exam Ghost (anti-keluar-layar)
 // @namespace    sisku.exam.ghost
-// @version      1.5
+// @version      1.4
 // @description  Menahan status "keluar layar" saat ujian SISKU: spoof visibility/focus, blok listener, paksa heartbeat 'here' dengan backoff rate limit. Indikator tersembunyi.
 // @match        https://sisku.up.railway.app/*
 // @updateURL    https://github.com/fadheelahmadalfaiz/ghost-exam/releases/latest/download/sisku-exam-ghost.user.js
@@ -18,8 +18,6 @@
        Ctrl+Shift+G = aktif/nonaktif (ada toast singkat)
        Ctrl+Shift+H = tampilkan status sebentar
        Ctrl+Shift+B = tampilkan/sembunyikan badge kecil
-       HP: tekan lama sudut kiri-bawah 0,7 dtk = ON/OFF; ketuk 3x = status
-       URL: #ghost=off / #ghost=on / #ghost=status
        Console: __siskuGhost.setEnabled(false) / __siskuGhost.status()
     Syarat: sesi ujian harus sudah di-start normal lebih dulu agar sessionId terekam.
 */
@@ -383,8 +381,6 @@
   const boot = () => {
     if (!document.body) return setTimeout(boot, 50);
     mount();
-    mountHotspot();
-    applyHashCommand();
     startTimer();
     beat();
   };
@@ -409,64 +405,6 @@
   state.setEnabled = setEnabled;
   state.status = () => ({ enabled: state.enabled, sessionId: state.sessionId, hits: state.hits, nextDelay: nextDelay() });
 
-  // ---------- 5b. Kendali sentuh (HP tanpa keyboard) ----------
-  // Zona 30x30 px di sudut kiri-bawah, transparan:
-  //   tekan lama 0,7 dtk  -> aktif/nonaktif
-  //   ketuk 3x cepat      -> tampilkan status
-  function mountHotspot() {
-    const spot = document.createElement('div');
-    spot.setAttribute('aria-hidden', 'true');
-    spot.style.cssText = 'position:fixed;left:0;bottom:0;width:30px;height:30px;z-index:2147483646;' +
-      'background:transparent;touch-action:manipulation;-webkit-tap-highlight-color:transparent';
-    let pressTimer = null;
-    let moved = false;
-    let taps = 0;
-    let tapTimer = null;
-
-    const cancelPress = () => { if (pressTimer) { clearTimeout(pressTimer); pressTimer = null; } };
-
-    spot.addEventListener('touchstart', () => {
-      moved = false;
-      cancelPress();
-      pressTimer = setTimeout(() => {
-        pressTimer = null;
-        if (moved) return;
-        toggleEnabled();
-        if (navigator.vibrate) { try { navigator.vibrate(18); } catch (_) {} }
-      }, 700);
-    }, { passive: true });
-
-    spot.addEventListener('touchmove', () => { moved = true; cancelPress(); }, { passive: true });
-    spot.addEventListener('touchcancel', () => { moved = true; cancelPress(); }, { passive: true });
-
-    spot.addEventListener('touchend', () => {
-      if (!pressTimer) return;
-      cancelPress();
-      taps += 1;
-      clearTimeout(tapTimer);
-      tapTimer = setTimeout(() => { taps = 0; }, 900);
-      if (taps >= 3) {
-        taps = 0;
-        toast('Ghost ' + statusText(), 2400);
-      }
-    }, { passive: true });
-
-    spot.addEventListener('contextmenu', (event) => event.preventDefault());
-    document.body.append(spot);
-  }
-
-  // Cadangan lewat URL (tanpa reload): tambahkan #ghost=off / #ghost=on / #ghost=status
-  function applyHashCommand() {
-    const raw = String(location.hash || '').replace(/^#/, '');
-    if (!raw.toLowerCase().startsWith('ghost')) return;
-    const value = (raw.split(/[=:]/)[1] || '').toLowerCase();
-    if (value === 'off') setEnabled(false);
-    else if (value === 'on') setEnabled(true);
-    else toast('Ghost ' + statusText(), 2400);
-    try { history.replaceState(null, '', location.pathname + location.search); } catch (_) {}
-  }
-
-  window.addEventListener('hashchange', applyHashCommand);
 
   // Interaksi pertama membangunkan AudioContext (Chromium menangguhkannya sebelum gesture)
   ['pointerdown', 'keydown', 'touchstart'].forEach((ev) => {
